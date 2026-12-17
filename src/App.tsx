@@ -1,3 +1,5 @@
+import * as pdfjsLib from 'pdfjs-dist';
+import { replaceResiDate } from './utils/editResiDate';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, FolderCheck, Layers, Package } from 'lucide-react';
 import type {
@@ -19,6 +21,7 @@ import {
   saveFileBlob,
   saveOrder,
   setMetaValue,
+  getFileBlob,
 } from './services/indexedDbService';
 import {
   exportAllToLocalFolder,
@@ -39,6 +42,8 @@ import { LocalFolderPanel } from './components/LocalFolderPanel';
 import { UploadOrderModal, type NewOrderPayload } from './components/UploadOrderModal';
 import { LightboxModal } from './components/LightboxModal';
 import { PrintRenderLayer, type PrintJob } from './components/PrintRenderLayer';
+
+type ResiBackup = { blob: Blob; batasKirim: string; batasKirimIso: string };
 
 export default function App() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -325,6 +330,8 @@ export default function App() {
     const fileId = `file_${orderId}_${role}`;
     const now = new Date().toISOString();
 
+    if (role === 'resi') await setMetaValue(`resi_asli_${orderId}`, null);
+
     await saveFileBlob({
       id: fileId,
       blob: file,
@@ -352,6 +359,8 @@ export default function App() {
       noPesanan: target.noPesanan || parsedMeta?.noPesanan || '',
       noResi: target.noResi || parsedMeta?.noResi || '',
       penerima: target.penerima === 'Pelanggan Shopee' && parsedMeta?.penerima ? parsedMeta.penerima : target.penerima,
+      batasKirim: (role === 'resi' && parsedMeta?.batasKirim) || target.batasKirim,
+      batasKirimIso: (role === 'resi' && parsedMeta?.batasKirimIso) || target.batasKirimIso,
       resiFile: role === 'resi' ? ref : target.resiFile,
       desainFile: role === 'desain' ? ref : target.desainFile,
       mockupFile: role === 'mockup' ? ref : target.mockupFile,
@@ -379,6 +388,7 @@ export default function App() {
       await rememberIgnoredFiles([oldRef]);
       await deleteFileBlob(oldRef.id);
     }
+    if (role === 'resi') await setMetaValue(`resi_asli_${orderId}`, null);
 
     const updated: OrderRecord = {
       ...target,
@@ -390,6 +400,73 @@ export default function App() {
     await saveOrder(updated);
     setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
     notify(`File ${role} dihapus.`);
+  };
+
+  const applyResiFile = async (target: OrderRecord, blob: Blob, batasKirim: string, batasKirimIso: string) => {
+    const ref = target.resiFile!;
+    await saveFileBlob({ id: ref.id, blob, name: ref.name, mimeType: 'application/pdf' });
+    const { previewDataUrl } = await extractAndRenderPdf(await blob.arrayBuffer());
+    const now = new Date().toISOString();
+    let updated: OrderRecord = {
+      ...target,
+      batasKirim,
+      batasKirimIso,
+      updatedAt: now,
+      resiFile: { ...ref, size: blob.size, updatedAt: now, previewDataUrl, pendingWrite: true },
+    };
+    const next = orders.map((o) => (o.id === updated.id ? updated : o));
+    let inFolder = false;
+    if (dirHandle) {
+      try {
+        updated = await exportOrderToLocalFolder(dirHandle, updated, next);
+        inFolder = !updated.resiFile?.pendingWrite;
+      } catch {
+        // izin folder habis: tetap pendingWrite, ditulis saat sinkron berikutnya
+      }
+    }
+    await saveOrder(updated);
+    setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+    return inFolder ? 'file di folder ikut diperbarui' : 'folder belum diperbarui';
+  };
+
+  /** Menimpa resi dengan batas kirim baru; file asli dicadangkan sekali di aplikasi. */
+  const handleEditBatasKirim = async (orderId: string, iso: string) => {
+    const target = orders.find((o) => o.id === orderId);
+    if (!target?.resiFile || !iso) return;
+    try {
+      const key = `resi_asli_${orderId}`;
+      let backup = await getMetaValue<ResiBackup | null>(key);
+      if (!backup) {
+        const rec = await getFileBlob(target.resiFile.id);
+        if (!rec || rec.mimeType !== 'application/pdf') throw new Error('Resi ini bukan file PDF.');
+        backup = { blob: rec.blob, batasKirim: target.batasKirim, batasKirimIso: target.batasKirimIso };
+      }
+      const [y, m, d] = iso.split('-');
+      const newDate = `${d}-${m}-${y}`;
+      // tanggal yang dicari dibaca dari PDF asli, bukan dari data pesanan
+      const { parsed } = await extractAndRenderPdf(await backup.blob.arrayBuffer());
+      const bytes = await replaceResiDate(
+        pdfjsLib,
+        new Uint8Array(await backup.blob.arrayBuffer()),
+        parsed.batasKirim,
+        newDate
+      );
+      await setMetaValue(key, backup); // cadangan disimpan dulu, baru file ditimpa
+      const where = await applyResiFile(target, new Blob([bytes as BlobPart], { type: 'application/pdf' }), newDate, iso);
+      notify(`Batas kirim di resi diganti, ${where}.`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Gagal mengedit resi.');
+    }
+  };
+
+  const handleRestoreResi = async (orderId: string) => {
+    const target = orders.find((o) => o.id === orderId);
+    const key = `resi_asli_${orderId}`;
+    const backup = await getMetaValue<ResiBackup | null>(key);
+    if (!target?.resiFile || !backup) return;
+    const where = await applyResiFile(target, backup.blob, backup.batasKirim, backup.batasKirimIso);
+    await setMetaValue(key, null);
+    notify(`Resi asli dikembalikan, ${where}.`);
   };
 
   const handleUpdateNotes = async (orderId: string, catatan: string) => {
@@ -408,6 +485,7 @@ export default function App() {
     if (target.resiFile) await deleteFileBlob(target.resiFile.id);
     if (target.desainFile) await deleteFileBlob(target.desainFile.id);
     if (target.mockupFile) await deleteFileBlob(target.mockupFile.id);
+    await setMetaValue(`resi_asli_${orderId}`, null);
     await deleteOrderById(orderId);
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
     setSelectedIds((prev) => {
@@ -694,6 +772,8 @@ export default function App() {
                       setLightbox({ title, imageUrl, fileId })
                     }
                     onUpdateOrderNotes={handleUpdateNotes}
+                    onEditBatasKirim={handleEditBatasKirim}
+                    onRestoreResi={handleRestoreResi}
                     onDeleteOrder={handleDeleteOrder}
                     onQuickLaunchPrintA4={handleQuickLaunchPrintA4}
                   />

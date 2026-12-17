@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { getMetaValue } from '../services/indexedDbService';
 import { useRef, useState, type ChangeEvent } from 'react';
 import {
   CheckCircle2,
@@ -21,6 +23,8 @@ interface OrderInspectorProps {
   onPrintOrderBundle: (order: OrderRecord) => void;
   onOpenLightbox: (title: string, imageUrl: string, mimeType: string, fileId: string) => void;
   onUpdateOrderNotes: (orderId: string, catatan: string) => Promise<void>;
+  onEditBatasKirim: (orderId: string, iso: string) => Promise<void>;
+  onRestoreResi: (orderId: string) => Promise<void>;
   onDeleteOrder: (orderId: string) => Promise<void>;
   onQuickLaunchPrintA4: () => void;
 }
@@ -33,6 +37,8 @@ export function OrderInspector({
   onPrintOrderBundle,
   onOpenLightbox,
   onUpdateOrderNotes,
+  onEditBatasKirim,
+  onRestoreResi,
   onDeleteOrder,
   onQuickLaunchPrintA4,
 }: OrderInspectorProps) {
@@ -136,6 +142,15 @@ export function OrderInspector({
                 <span>Print Paket Lengkap</span>
               </button>
             </div>
+
+            {order.resiFile?.mimeType === 'application/pdf' && order.batasKirimIso && (
+              <ResiDateEditor
+                key={`${order.id}-${order.resiFile.updatedAt}`}
+                order={order}
+                onEdit={onEditBatasKirim}
+                onRestore={onRestoreResi}
+              />
+            )}
 
             {/* Editable production note */}
             <div className="mt-2.5">
@@ -361,5 +376,67 @@ export function OrderInspector({
         </div>
       </div>
     </aside>
+  );
+}
+
+function ResiDateEditor({
+  order,
+  onEdit,
+  onRestore,
+}: {
+  order: OrderRecord;
+  onEdit: (orderId: string, iso: string) => Promise<void>;
+  onRestore: (orderId: string) => Promise<void>;
+}) {
+  const [iso, setIso] = React.useState(order.batasKirimIso);
+  const [edited, setEdited] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    getMetaValue(`resi_asli_${order.id}`).then((v) => setEdited(Boolean(v)));
+  }, [order.id]);
+
+  const run = async (job: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await job();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+      <label className="flex items-center gap-2 text-zinc-600">
+        Batas kirim di resi
+        <input
+          type="date"
+          value={iso}
+          onChange={(e) => setIso(e.target.value)}
+          className="px-2 py-1 bg-white border border-zinc-300 rounded-lg"
+        />
+      </label>
+      <button
+        type="button"
+        disabled={busy || !iso || iso === order.batasKirimIso}
+        onClick={() => {
+          if (window.confirm('Timpa file resi dengan tanggal baru? Batas kirim di Shopee tidak ikut berubah.'))
+            run(() => onEdit(order.id, iso));
+        }}
+        className="px-2.5 py-1.5 bg-zinc-900 text-white font-medium rounded-lg cursor-pointer disabled:opacity-40"
+      >
+        Timpa file asli
+      </button>
+      {edited && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => run(() => onRestore(order.id))}
+          className="px-2.5 py-1.5 border border-zinc-300 bg-white rounded-lg cursor-pointer disabled:opacity-40"
+        >
+          Kembalikan ke asli
+        </button>
+      )}
+    </div>
   );
 }

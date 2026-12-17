@@ -21,3 +21,8 @@ npm run build
 ## 2026-12-17 - Judul pesanan dari nama file PDF
 - `getOrderTitle` (orderHelpers.ts) dipakai di OrderList, OrderInspector, dan pencarian: judul = nama file PDF resi tanpa `.pdf`, cadangan `penerima`.
 - Data tersimpan tidak diubah. Label cetak A4 masih memakai `penerima`.
+
+## 2026-12-17 - Edit batas kirim di PDF resi
+- `utils/editResiDate.ts`, handler di App.tsx, `ResiDateEditor` di OrderInspector.
+- Cadangan file asli: meta `resi_asli_<orderId>` (IndexedDB). Setiap edit diterapkan ke file asli.
+- Teks tanggal lama masih ada tersembunyi di PDF (hanya ditutup).
