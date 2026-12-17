@@ -1,0 +1,6 @@
+{
+  "name": "Totetales Order & Print Studio",
+  "description": "Aplikasi manajemen resi Shopee, desain, mockup custom totebag, dan cetak gabungan A4 4-in-1 dengan penyimpanan folder lokal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
